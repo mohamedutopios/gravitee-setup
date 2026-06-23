@@ -1,0 +1,199 @@
+services:
+
+  # ===========================================================================
+  # Backend de démonstration (catalogue de livres)
+  # Joignable depuis la Gateway via http://library-api:3000
+  # Joignable depuis l'hôte via http://localhost:3000
+  # ===========================================================================
+  library-api:
+    build: ./backend
+    container_name: library-api
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/books || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - gravitee
+
+  # ===========================================================================
+  # Stack Gravitee APIM 4.6
+  # ===========================================================================
+  mongodb:
+    image: mongo:6
+    container_name: gravitee-mongodb
+    restart: unless-stopped
+    volumes:
+      - ./data/mongodb:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "echo 'db.runCommand({ping:1})' | mongosh --quiet --norc"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - gravitee
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.11.3
+    container_name: gravitee-elasticsearch
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - xpack.security.transport.ssl.enabled=false
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+    volumes:
+      - ./data/elasticsearch:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -E 'green|yellow' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    networks:
+      - gravitee
+    ports:
+      - "9200:9200"
+
+  management-api:
+    image: graviteeio/apim-management-api:4.6
+    container_name: gravitee-management-api
+    restart: unless-stopped
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      - gravitee_management_mongodb_uri=mongodb://mongodb:27017/gravitee
+      - gravitee_analytics_elasticsearch_endpoints_0=http://elasticsearch:9200
+      - gravitee_reporters_elasticsearch_endpoints_0=http://elasticsearch:9200
+      # SMTP (MailHog) — permet l'envoi des emails de finalisation d'inscription
+      - gravitee_email_enabled=true
+      - gravitee_email_host=mailhog
+      - gravitee_email_port=1025
+      - gravitee_email_from=no-reply@library.demo
+      - gravitee_email_properties_auth=false
+      - gravitee_email_properties_starttlsEnable=false
+      # URLs utilisées pour construire les liens dans les emails.
+      # Le lien de finalisation d'inscription (route AngularJS /#!/_sign-up-confirm)
+      # est servi par la CONSOLE (management-ui, port 8084), PAS le portail.
+      # Défauts Gravitee : console.ui.url=localhost:4000 / portal.url=localhost:4100
+      # → liens cassés. On force les ports réels de la stack.
+      - gravitee_console_ui_url=http://localhost:8084
+      - gravitee_portal_url=http://localhost:8085
+    ports:
+      - "8083:8083"
+    networks:
+      - gravitee
+
+  gateway:
+    image: graviteeio/apim-gateway:4.6
+    container_name: gravitee-gateway
+    restart: unless-stopped
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+    environment:
+      - gravitee_management_mongodb_uri=mongodb://mongodb:27017/gravitee
+      - gravitee_ratelimit_mongodb_uri=mongodb://mongodb:27017/gravitee
+      - gravitee_analytics_elasticsearch_endpoints_0=http://elasticsearch:9200
+      - gravitee_reporters_elasticsearch_endpoints_0=http://elasticsearch:9200
+      - gravitee_http_client_connectTimeout=30000
+      - gravitee_http_client_readTimeout=30000
+      - gravitee_http_client_idleTimeout=60000
+    ports:
+      - "8082:8082"
+    networks:
+      - gravitee
+
+  management-ui:
+    image: graviteeio/apim-management-ui:4.6
+    container_name: gravitee-management-ui
+    restart: unless-stopped
+    depends_on:
+      - management-api
+    environment:
+      - MGMT_API_URL=http://localhost:8083/management/organizations/DEFAULT/environments/DEFAULT
+    ports:
+      - "8084:8080"
+    networks:
+      - gravitee
+
+  portal-ui:
+    image: graviteeio/apim-portal-ui:4.6
+    container_name: gravitee-portal-ui
+    restart: unless-stopped
+    depends_on:
+      - management-api
+    environment:
+      - PORTAL_API_URL=http://localhost:8083/portal/environments/DEFAULT
+    ports:
+      - "8085:8080"
+    networks:
+      - gravitee
+
+  # ===========================================================================
+  # Keycloak — IdP OAuth2/OIDC pour le plan OAuth2 Mobile
+  # Console : http://localhost:8086
+  # Login   : admin / admin
+  # Depuis la Gateway, joignable via http://keycloak:8080
+  # ===========================================================================
+  keycloak:
+    image: quay.io/keycloak/keycloak:24.0
+    container_name: gravitee-keycloak
+    restart: unless-stopped
+    command: start-dev
+    environment:
+      - KEYCLOAK_ADMIN=admin
+      - KEYCLOAK_ADMIN_PASSWORD=admin
+      - KC_DB=dev-file
+    volumes:
+      - ./data/keycloak:/opt/keycloak/data
+    ports:
+      - "8086:8080"
+    networks:
+      - gravitee
+
+  # ===========================================================================
+  # Library SPA — Mini application web pour démo OAuth2 end-to-end
+  # Sert ./spa-demo/index.html en static via nginx
+  # Joignable via http://localhost:8087
+  # Implémente le flow Authorization Code + PKCE
+  # ===========================================================================
+  library-spa:
+    image: nginx:1.27-alpine
+    container_name: library-spa
+    restart: unless-stopped
+    volumes:
+      - ./spa-demo:/usr/share/nginx/html:ro
+    ports:
+      - "8087:80"
+    networks:
+      - gravitee
+
+  # ===========================================================================
+  # MailHog — serveur SMTP de test (capture les emails sans les envoyer)
+  # SMTP   : mailhog:1025 (interne)
+  # Console: http://localhost:8025 (récupérer les liens de finalisation users)
+  # ===========================================================================
+  mailhog:
+    image: mailhog/mailhog:v1.0.1
+    container_name: gravitee-mailhog
+    restart: unless-stopped
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+    networks:
+      - gravitee
+
+networks:
+  gravitee:
+    driver: bridge

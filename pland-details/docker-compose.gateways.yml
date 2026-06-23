@@ -1,0 +1,90 @@
+# docker-compose.gateways.yml
+#
+# Override file pour démontrer le SHARDING TAGS et le multi-gateway.
+#
+# Topologie illustrée :
+#   - gateway        : la gateway existante (renommée logiquement "gateway-dev")
+#                      → tag "dev"           → port 8082
+#   - gateway-prod   : une seconde gateway   → tag "prod"          → port 8092
+#   - gateway-eu     : une troisième gateway → tags "prod,eu-only" → port 8093
+#
+# USAGE :
+#   # Démarrage avec les 3 gateways
+#   docker compose -f docker-compose.yml -f docker-compose.gateways.yml up -d
+#
+#   # Vérifier les tags chargés
+#   docker exec gravitee-gateway-dev  env | grep -i tags
+#   docker exec gravitee-gateway-prod env | grep -i tags
+#   docker exec gravitee-gateway-eu   env | grep -i tags
+#
+#   # Tester un plan tagged "dev" :
+#   curl -i http://localhost:8082/library/books   # → 200 (gw-dev)
+#   curl -i http://localhost:8092/library/books   # → 404 (gw-prod ne sert pas ce plan)
+#   curl -i http://localhost:8093/library/books   # → 404 (gw-eu non plus)
+#
+#   # Tester un plan tagged "prod" :
+#   curl -i http://localhost:8082/library/books   # → 404
+#   curl -i http://localhost:8092/library/books   # → 200
+#   curl -i http://localhost:8093/library/books   # → 200 (le tag "prod" matche)
+#
+#   # Tester un plan tagged "eu-only" :
+#   curl -i http://localhost:8093/library/books   # → 200 uniquement
+#
+# PRÉ-REQUIS UI : créer les tags "dev", "prod", "eu-only" dans
+#   Organization → Settings → Sharding Tags
+# AVANT d'assigner les tags aux plans.
+
+services:
+
+  # ───────────────────────────────────────────────────────────
+  # Override de la gateway existante : on la tag "dev"
+  # ───────────────────────────────────────────────────────────
+  gateway:
+    container_name: gravitee-gateway-dev
+    environment:
+      # Tags chargés au démarrage. Multiple = séparés par virgule.
+      - gravitee_tags=dev
+      # (toutes les autres variables de gravitee.yml/env du compose principal restent valides)
+
+  # ───────────────────────────────────────────────────────────
+  # Seconde gateway : tag "prod"
+  # ───────────────────────────────────────────────────────────
+  gateway-prod:
+    image: graviteeio/apim-gateway:4.6
+    container_name: gravitee-gateway-prod
+    restart: unless-stopped
+    depends_on:
+      - mongodb
+      - elasticsearch
+    environment:
+      - gravitee_management_mongodb_uri=mongodb://mongodb:27017/gravitee?serverSelectionTimeoutMS=5000&connectTimeoutMS=5000&socketTimeoutMS=5000
+      - gravitee_ratelimit_mongodb_uri=mongodb://mongodb:27017/gravitee?serverSelectionTimeoutMS=5000&connectTimeoutMS=5000&socketTimeoutMS=5000
+      - gravitee_reporters_elasticsearch_endpoints_0=http://elasticsearch:9200
+      - gravitee_tags=prod
+    ports:
+      - "8092:8082"
+    networks:
+      - gravitee
+
+  # ───────────────────────────────────────────────────────────
+  # Troisième gateway : tags "prod" ET "eu-only" (multi-tag)
+  # ───────────────────────────────────────────────────────────
+  gateway-eu:
+    image: graviteeio/apim-gateway:4.6
+    container_name: gravitee-gateway-eu
+    restart: unless-stopped
+    depends_on:
+      - mongodb
+      - elasticsearch
+    environment:
+      - gravitee_management_mongodb_uri=mongodb://mongodb:27017/gravitee?serverSelectionTimeoutMS=5000&connectTimeoutMS=5000&socketTimeoutMS=5000
+      - gravitee_ratelimit_mongodb_uri=mongodb://mongodb:27017/gravitee?serverSelectionTimeoutMS=5000&connectTimeoutMS=5000&socketTimeoutMS=5000
+      - gravitee_reporters_elasticsearch_endpoints_0=http://elasticsearch:9200
+      # Plusieurs tags : séparés par virgule SANS espace
+      - gravitee_tags=prod,eu-only
+    ports:
+      - "8093:8082"
+    networks:
+      - gravitee
+
+# Le réseau "gravitee" est défini dans le compose principal — pas besoin de le redéclarer.

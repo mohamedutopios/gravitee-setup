@@ -1,0 +1,13 @@
+{
+  "name": "library-api",
+  "version": "1.0.0",
+  "description": "API de démonstration pour Gravitee APIM (catalogue de livres)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "fastify": "^4.28.1",
+    "pino-pretty": "^11.2.2"
+  }
+}
